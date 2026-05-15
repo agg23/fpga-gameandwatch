@@ -17,7 +17,8 @@ module video #(
     // Segments
     input wire [15:0] current_segment_a,
     input wire [15:0] current_segment_b,
-    input wire current_segment_bs,
+    input wire [15:0] current_segment_c,
+    input wire [15:0] current_segment_bs,
 
     input wire [3:0] current_w_prime[9],
     input wire [3:0] current_w_main [9],
@@ -73,6 +74,7 @@ module video #(
       // Segments
       .current_segment_a (current_segment_a),
       .current_segment_b (current_segment_b),
+      .current_segment_c (current_segment_c),
       .current_segment_bs(current_segment_bs),
 
       .current_w_prime(current_w_prime),
@@ -98,7 +100,7 @@ module video #(
   wire [23:0] mask_rgb;
   wire [23:0] processed_rgb;
 
-  wire [7:0] alpha = reset ? 24'h0 : segment_en ? 8'hFF : lcd_off_alpha;
+  wire [7:0] alpha = reset ? 8'h00 : segment_en ? 8'hFF : lcd_off_alpha;
 
   alpha_blend alpha_blend (
       .background_pixel(background_rgb),
@@ -120,7 +122,6 @@ module video #(
 
       // Video
       .hblank_int(hblank_int),
-      .video_x(video_x),
       .video_y(video_y),
       .de_int(de_int),
 

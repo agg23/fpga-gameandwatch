@@ -10,13 +10,19 @@ module sm510 (
     input wire [3:0] cpu_id,
 
     // Data for external ROM
-    // NOTE: rom_data is expected to be updated with clk_en, and not run at a higher clock
-    // Doing so will break this CPU's operation
+    // NOTE: rom_data is expected to update only when rom_rd_en is asserted, and
+    // not run at a higher clock. Doing so will break this CPU's operation.
     input  wire [ 7:0] rom_data,
     output wire [11:0] rom_addr,
+    output wire        rom_rd_en,
+
+    // SM511/SM512 melody ROM
+    input  wire [7:0] melody_data,
+    output wire [7:0] melody_addr,
 
     // The K1-4 input pins
     input wire [3:0] input_k,
+    input wire       input_wake,
 
     // The BA and Beta input pins
     input wire input_ba,
@@ -31,8 +37,8 @@ module sm510 (
     // LCD Segments
     output reg [15:0] segment_a,
     output reg [15:0] segment_b,
-    // Comb
-    output reg segment_bs,
+    output reg [15:0] segment_c,
+    output reg [15:0] segment_bs,
 
     // LCD Segments SM5a
     output reg [3:0] w_prime[9],
@@ -71,6 +77,7 @@ module sm510 (
       // Data
       .opcode(opcode),
       .last_opcode(last_opcode),
+      .melody_data(melody_data),
       .ram_data(ram_data),
 
       // Internal
@@ -87,7 +94,9 @@ module sm510 (
   );
 
   assign rom_addr = inst.rom_addr;
-  assign output_shifter_s = inst.shifter_w;
+  assign rom_rd_en = instr_clk_en;
+  assign melody_addr = inst.melody_address;
+  assign output_shifter_s = inst.shifter_s;
   assign output_r = inst.output_r;
 
   ////////////////////////////////////////////////////////////////////////////////////////
@@ -120,6 +129,7 @@ module sm510 (
 
   wire [15:0] ram_segment_a;
   wire [15:0] ram_segment_b;
+  wire [15:0] ram_segment_c;
 
   // Select the active bit of display memory words in use
   // Comb
@@ -146,6 +156,7 @@ module sm510 (
         // Copy over segments
         segment_a <= ram_segment_a;
         segment_b <= ram_segment_b;
+        segment_c <= ram_segment_c;
 
         w_prime <= inst.w_prime;
         w_main <= inst.w_main;
@@ -156,16 +167,24 @@ module sm510 (
   always_comb begin
     integer i;
     reg [3:0] temp;
+    reg [3:0] blink;
     // TODO: This should also use Y somehow
     for (i = 0; i < 4; i += 1) begin
       lcd_h[i] = lcd_h_index == i;
     end
 
-    // Use same timing and position as H
-    temp = lcd_h & inst.segment_l;
+    segment_bs = 16'h0;
 
-    // If bit is set, pulse bs
-    segment_bs = temp != 0;
+    if (is_sm511_family) begin
+      blink = divider_4hz ? inst.segment_y : 4'h0;
+      segment_bs[0] = inst.segment_l[lcd_h_index] & ~blink[lcd_h_index];
+      segment_bs[1] = inst.segment_x[lcd_h_index];
+    end else begin
+      // Preserve the existing SM510 behavior: the single BS line is available to
+      // every mask column that references it.
+      temp = lcd_h & inst.segment_l;
+      segment_bs = {16{temp != 0}};
+    end
   end
 
   ////////////////////////////////////////////////////////////////////////////////////////
@@ -184,7 +203,8 @@ module sm510 (
 
       .lcd_h(lcd_h_index + 2'h1),
       .segment_a(ram_segment_a),
-      .segment_b(ram_segment_b)
+      .segment_b(ram_segment_b),
+      .segment_c(ram_segment_c)
   );
 
   ////////////////////////////////////////////////////////////////////////////////////////
@@ -198,8 +218,9 @@ module sm510 (
     end else if (clk_en) begin
       reset_halt <= 0;
 
-      if (divider_1s_tick || input_k != 0) begin
-        // Wake from halt
+      if (divider_1s_tick || (is_sm511_family ? input_wake : (input_k != 4'd0))) begin
+        // SM511/SM512 K inputs can wake halt before S has selected a row.
+        // Older cores keep the existing row-scanned K wake behavior.
         reset_halt <= 1;
       end
     end
@@ -211,6 +232,9 @@ module sm510 (
   // SM510 | SM510 Tiger
   wire is_sm510 = cpu_id == 0 || cpu_id == 5;
 
+  // SM511 | SM512
+  wire is_sm511_family = cpu_id == 1 || cpu_id == 2 || cpu_id == 6 || cpu_id == 7;
+
   // SM5a
   wire is_sm5a = cpu_id == 4;
 
@@ -220,11 +244,32 @@ module sm510 (
   // LBL xy | CEND/DTA
   wire is_two_bytes_sm5a = opcode == 8'h5F || opcode == 8'h5E;
 
-  wire is_two_bytes = is_sm5a ? is_two_bytes_sm5a : is_two_bytes_sm510;
+  // LBL xy | RME/SME/TMEL/etc. | PRE | TML xyz | TL xyz
+  wire is_two_bytes_sm511 = (opcode >= 8'h5F && opcode <= 8'h61) ||
+      (opcode[7:2] == 6'b011010) || opcode[7:4] == 4'h7;
+
+  wire is_two_bytes = is_sm5a ? is_two_bytes_sm5a :
+      is_sm511_family ? is_two_bytes_sm511 : is_two_bytes_sm510;
   // TM x
-  wire is_tm = is_sm510 && opcode[7:6] == 2'b11;
+  wire is_tm = (is_sm510 || is_sm511_family) && opcode[7:6] == 2'b11;
   // LAX x
   wire is_lax = opcode[7:4] == 4'h2;
+
+  reg sm511_clock_phase = 0;
+  wire instr_clk_en = clk_en &&
+      (!is_sm511_family || !inst.sm511_slow_clock || sm511_clock_phase);
+
+  always @(posedge clk) begin
+    if (reset) begin
+      sm511_clock_phase <= 0;
+    end else if (clk_en) begin
+      if (is_sm511_family && inst.sm511_slow_clock) begin
+        sm511_clock_phase <= ~sm511_clock_phase;
+      end else begin
+        sm511_clock_phase <= 1;
+      end
+    end
+  end
 
   localparam STAGE_LOAD_PC = 0;
   localparam STAGE_DECODE_PERF_1 = 1;
@@ -245,7 +290,7 @@ module sm510 (
       // rom_data <= 0;
 
       stage <= STAGE_LOAD_PC;
-    end else if (clk_en) begin
+    end else if (instr_clk_en) begin
       case (stage)
         STAGE_LOAD_PC: begin
           if (inst.halt) begin
@@ -390,6 +435,88 @@ module sm510 (
     endcase
   endtask
 
+  task sm511_decode();
+    casex (opcode)
+      8'h00: inst.rot();  // ROT. Rotate right
+      // 0x01 is documented by MAME as DTA, with some uncertainty around exact divider bits
+      8'h01: inst.dta();  // DTA. Copy high bits of clock divider to Acc
+      8'h02: inst.sbm();  // SBM. Set high bit of Bm high for next instruction only
+      8'h03: inst.atpl();  // ATPL. Load Pl with Acc
+      8'b0000_01XX: inst.rm();  // 0x04-07: RM x. Zero RAM at bit indexed by immediate
+      8'h08: inst.add();  // ADD. Add RAM to Acc
+      8'h09: inst.add11();  // ADD11. Add RAM to Acc with carry. Skip next inst if carry
+      8'h0A: inst.coma();  // COMA. NOT Acc (complement Acc)
+      8'h0B: inst.exbla();  // EXBLA. Swap Acc and Bl
+      8'b0000_11XX: inst.sm();  // 0x0C-0F: SM x. Set RAM at bit indexed by immediate
+      8'b0001_00XX: begin
+        inst.exc_x(1);
+      end
+      8'b0001_01XX: begin
+        inst.exc_x(1);
+        inst.incb();
+      end
+      8'b0001_10XX: begin
+        inst.exc_x(0);
+      end
+      8'b0001_11XX: begin
+        inst.exc_x(1);
+        inst.decb();
+      end
+      8'h2X: inst.lax();  // LAX x. Load Acc with immed. If next instruction is LAX, skip it
+      8'h3X: inst.adx();  // ADX x. Add immed to Acc. Skip next instruction if carry is set
+      8'h4X: inst.lb();  // LB x. Low Bm to immed. Low Bl to immed. High Bl to OR immed
+      8'h50: inst.kta();  // KTA. Read K input bits into Acc
+      8'h51: inst.tb();  // TB. Skip next instruction if Beta is 1
+      8'h52: inst.tc();  // TC. Skip next instruction if C = 0
+      8'h53: inst.tam();  // TAM. Skip next instruction if Acc = RAM value
+      8'b0101_01XX: inst.tmi();  // TMI x. Skip next instruction if indexed memory bit is set
+      8'h58: inst.tis();  // TIS. Skip next inst if 1sec divider signal is low. Zero gamma
+      8'h59: inst.atl();  // ATL. Set segment output L to Acc
+      8'h5A: inst.tao();  // TAO. Skip next instruction if Acc = 0
+      8'h5B: inst.tabl();  // TABL. Skp next instruction if Acc = Bl
+      8'h5C: inst.atx();  // ATX. Set segment output X to Acc
+      8'h5D: inst.cend();  // CEND. Stop clock
+      8'h5E: inst.tal();  // TAL. Skip next instruction if BA = 1
+      8'h5F: begin
+        // LBL xy (2 byte). Entirely done in second stage.
+      end
+      8'h60: begin
+        // Extended opcode prefix. Entirely done in second stage.
+      end
+      8'h61: begin
+        // PRE x (2 byte). Entirely done in second stage.
+      end
+      8'h62: inst.wr();  // WR. Shift 0 into W
+      8'h63: inst.ws();  // WS. Shift 1 into W
+      8'h64: inst.incb();  // INCB. Increment Bl. If Bl was 0xF, skip next
+      8'h65: inst.idiv();  // IDIV. Reset clock divider
+      8'h66: inst.rc();  // RC. Clear carry
+      8'h67: inst.sc();  // SC. Set carry
+      8'b0110_10XX: begin
+        // TML xyz (2 byte). Entirely done in second stage.
+      end
+      8'h6C: inst.decb();  // DECB. Decrement Bl. If Bl was 0x0, skip next
+      8'h6D: inst.ptw_s();  // PTW. Latch W to S output
+      8'h6E: begin
+        inst.pop_stack(1);
+      end
+      8'h6F: begin
+        inst.pop_stack(1);
+        inst.skip_next_instr <= 1;
+      end
+      8'h7X: begin
+        // TL xyz (2 byte). Entirely done in second stage.
+      end
+      8'b10XX_XXXX: inst.t();  // T xy. Short jump, within page. Set Pl to immediate
+      8'b11XX_XXXX: begin
+        // TM x. Jump to IDX table, then execute that instruction. Push PC + 1.
+        inst.push_stack(inst.pc);
+
+        {inst.Pu, inst.Pm, inst.Pl} <= {2'b0, 4'b0, opcode[5:0]};
+      end
+    endcase
+  endtask
+
   task sm5a_decode();
     reg [3:0] w_length;
     reg trs_field;
@@ -460,6 +587,7 @@ module sm510 (
         reg [3:0] digit;
 
         digit = inst.pla_digit();
+        w_prime_temp = inst.w_prime;
 
         w_prime_temp[w_length-2] = w_prime_temp[w_length-1];
         w_prime_temp[w_length-1] = digit;
@@ -533,8 +661,6 @@ module sm510 (
   // TODO: Is this correct, it doesn't match MAME?
   wire [11:0] pc_inc = {inst.Pu, inst.Pm, inst.Pl[0] == inst.Pl[1], inst.Pl[5:1]};
 
-  reg [11:0] last_pc  /* synthesis noprune */;
-
   always @(posedge clk) begin
     if (reset) begin
       // WARNING: Reset must be high for greater than one cycle so that data can cascade through
@@ -557,8 +683,10 @@ module sm510 (
 
       inst.segment_l <= 0;
       inst.segment_y <= 0;
+      inst.segment_x <= 0;
 
       inst.shifter_w <= 0;
+      inst.shifter_s <= 0;
 
       // Control
       inst.skip_next_instr <= 0;
@@ -588,26 +716,39 @@ module sm510 (
       last_temp_sbm <= 0;
 
       inst.output_r <= 0;
+      inst.sm511_slow_clock <= 1;
+      inst.melody_rd <= 0;
+      inst.melody_step_count <= 0;
+      inst.melody_duty_count <= 0;
+      inst.melody_duty_index <= 0;
+      inst.melody_address <= 0;
+      inst.melody_active_tone <= 0;
+      inst.melody_target_cycles <= 0;
 
       case (cpu_id)
+        1, 2, 6, 7: begin
+          // SM511/SM512
+          inst.stored_output_r <= 0;
+          inst.output_r_mask <= 3'h7;
+        end
         4: begin
           // SM5a
           inst.stored_output_r <= 4'hF;
 
-          inst.output_r_mask <= inst.R_MASK_DIRECT;
+          inst.output_r_mask <= 3'h7;
 
           inst.stack_s <= inst.pc;
         end
         5: begin
           // SM510 Tiger
-          inst.output_r_mask <= inst.R_MASK_DIRECT;
+          inst.output_r_mask <= 3'h7;
         end
         default: begin
           // SM510
           inst.stored_output_r <= 0;
 
           // Use divider bit 3 for mask
-          inst.output_r_mask   <= 2;
+          inst.output_r_mask <= 3'h2;
         end
       endcase
 
@@ -631,19 +772,18 @@ module sm510 (
 
       inst.clock_melody();
 
-      if (stage == STAGE_LOAD_PC || stage == STAGE_PERF_3 || stage == STAGE_SKIP_3) begin
-        // Increment PC
-        // For two byte instr (STAGE_PERF_3), PC needs to be incremented for the next instruction,
-        // as we already consumed the incremented version, so we need to do it again
-        inst.Pl <= pc_inc[5:0];
+      if (instr_clk_en) begin
+        if (stage == STAGE_LOAD_PC || stage == STAGE_PERF_3 || stage == STAGE_SKIP_3) begin
+          // Increment PC
+          // For two byte instr (STAGE_PERF_3), PC needs to be incremented for the next instruction,
+          // as we already consumed the incremented version, so we need to do it again
+          inst.Pl <= pc_inc[5:0];
 
-        // Backup Pl, so operations that change parts of it (ATPL) don't use the incremented version
-        last_Pl <= inst.Pl;
-      end
+          // Backup Pl, so operations that change parts of it (ATPL) don't use the incremented version
+          last_Pl <= inst.Pl;
+        end
 
-      last_pc <= inst.pc;
-
-      case (stage)
+        case (stage)
         STAGE_LOAD_PC: begin
           inst.skip_next_instr  <= 0;
           // Continue skipping if previously skipped LAX, and still LAX
@@ -680,12 +820,44 @@ module sm510 (
           last_temp_sbm <= inst.temp_sbm;
 
           case (cpu_id)
+            1, 2, 6, 7: sm511_decode();  // SM511/SM512
             4: sm5a_decode();
             default: sm510_decode();  // SM510/SM510 Tiger
           endcase
         end
         STAGE_PERF_3: begin
           casex (last_opcode)
+            8'h60: begin
+              if (is_sm511_family) begin
+                // SM511/SM512: Extended opcodes
+                casex (opcode)
+                  8'h30: inst.rme();  // RME. Disable melody
+                  8'h31: inst.sme();  // SME. Enable melody
+                  8'h32: inst.tmel();  // TMEL. Skip if melody stop flag is set
+                  8'h33: inst.atfc();  // ATFC. Set segment output Y to Acc
+                  8'h34: inst.bdc();  // BDC. Set LCD power
+                  8'h35: inst.atbp();  // ATBP. Set LCD BP to Acc
+                  8'h36: inst.clkhi();  // CLKHI. Select 16.384kHz instruction clock
+                  8'h37: inst.clklo();  // CLKLO. Select 8.192kHz instruction clock
+                  default: $display("Unknown SM511 extended instruction %h_%h", last_opcode, opcode);
+                endcase
+              end
+            end
+            8'h61: begin
+              if (is_sm511_family) begin
+                inst.pre();  // PRE x. Preset melody ROM address
+              end
+            end
+            8'b0110_10XX: begin
+              if (is_sm511_family) begin
+                // TML xyz (2 byte). Long call. Push PC + 1 into stack registers. Load PC with immediates.
+                inst.push_stack(pc_inc);
+
+                {inst.Pu, inst.Pm, inst.Pl} <= {
+                  opcode[7:6], {2'b0, last_opcode[1:0]}, opcode[5:0]
+                };
+              end
+            end
             8'h5E: begin
               // SM5a: Extended opcodes
               casex (opcode)
@@ -699,8 +871,11 @@ module sm510 (
               inst.Bl <= opcode[3:0];
             end
             8'h7X: begin
-              // Only is TL/TML if SM510
-              if (is_sm510) begin
+              if (is_sm511_family) begin
+                // SM511/SM512: TL xyz uses the full 0x70-0x7F opcode range.
+                {inst.Pu, inst.Pm, inst.Pl} <= {opcode[7:6], last_opcode[3:0], opcode[5:0]};
+              end else if (is_sm510) begin
+                // Only is TL/TML if SM510
                 // This is weird and goes up to 0xA for some reason, so we need the nested checks
                 // Notice there is a gap where 0xB is not handled (in the actual CPU)
                 if (last_opcode[3:0] < 4'hB) begin
@@ -728,7 +903,8 @@ module sm510 (
           // Prev cycle fetched IDX data. Now set PC
           {inst.Pu, inst.Pm, inst.Pl} <= {opcode[7:6], 4'h4, opcode[5:0]};
         end
-      endcase
+        endcase
+      end
     end
   end
 
