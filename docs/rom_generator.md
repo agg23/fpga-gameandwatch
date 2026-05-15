@@ -25,6 +25,14 @@ chmod +x fpga-gnw-romgenerator
 
 This marks the file as being a program you can run.
 
+Developers can also build the generator from the repository root:
+
+```sh
+cargo build --manifest-path support/Cargo.toml --release --locked
+```
+
+The built binary will be at `support/target/release/fpga-gnw-romgenerator`.
+
 ----
 
 The tool has many options and features which you can explore by running:
@@ -40,6 +48,8 @@ fpga-gnw-romgenerator --mame-path [MAME path] --output-path [Output ROM path] su
 ```
 
 Make sure to replace the brackets with the actual paths to your files. The MAME path should be the folder that contains the `artwork` and `roms` folders.
+
+The `supported` filter includes SM510, SM511, SM512, SM510 Tiger, and SM5a titles. Known non-keypad MAME `IPT_CUSTOM` shared inputs are converted into explicit `CustomUpDown` or `CustomButtonHour` actions when they fit the core controller layout. Keyboard/keypad-style games remain unsupported for now. For SM511-family titles the generator pads the program ROM area to `0x1000` bytes and appends the 256 byte melody ROM automatically, matching the package layout documented in [Format](format.md).
 
 You can also generate a single game, all of the games for a certain CPU, and more.
 
@@ -61,10 +71,12 @@ In order to turn MAME ROMs of separate formats and sizes into a unified 720x720 
 
 ## Manifest
 
-The manifest extractor (located at [support/extraction](../support/extraction)) reads the MAME `hh_sm510.cpp` device definition file that contains all SM510 related titles and converts it into a reliable, reusable format. Use is very simple, run:
+The manifest extractor (located at [support/extraction](../support/extraction)) reads the MAME `hh_sm510.cpp` device definition file that contains the SM5xx handheld titles and converts it into a reliable, reusable format. Use is very simple, run:
 
 ```
-npm run build [Path to hh_sm510.cpp]
+cd support/extraction
+npm ci
+npm run build -- [Path to hh_sm510.cpp] ../manifest.json
 ```
 
-This will create a `manifest.json` file with every SM510 title supported by MAME. You can use this in the ROM Generator by putting it alongside the executable, or by passing the `--manifest-path` argument
+This will create a `support/manifest.json` file with the SM5xx titles supported by MAME. You can use this in the ROM Generator by passing the `--manifest-path` argument.

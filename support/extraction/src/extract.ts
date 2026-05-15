@@ -39,7 +39,9 @@ const homebrewTitles = {
 // This tool is constructed out of ad-hoc regex instead of being a clear "select block of a single platform and parse"
 // because the MAME code isn't really laid out in a nice way to do that. So we do the next best thing
 const run = () => {
-  const file = readFileSync(argv[2], "utf8");
+  const mameSourcePath = argv[2];
+  const manifestOutputPath = argv[3] ?? "manifest.json";
+  const file = readFileSync(mameSourcePath, "utf8");
 
   // Get all metadata
   let metadata: {
@@ -96,7 +98,7 @@ const run = () => {
 
             if (port.type === "s") {
               // This is the one
-              portMap.groundLastIndex = i;
+              portMap.groundLastIndex = port.index;
               break;
             }
           }
@@ -199,6 +201,7 @@ const run = () => {
         rom: {
           rom: rom.rom.name,
           melody: rom.melody?.name,
+          melodyHash: rom.melody?.sha,
           romHash: rom.rom.sha,
         },
       };
@@ -251,12 +254,19 @@ const run = () => {
       return obj;
     }, {} as any);
 
-  writeFileSync("manifest.json", JSON.stringify(orderedConsoles, undefined, 4));
+  writeFileSync(
+    manifestOutputPath,
+    JSON.stringify(orderedConsoles, undefined, 4)
+  );
+
+  console.log(`Wrote ${manifestOutputPath}`);
 };
 
-if (argv.length != 3) {
-  console.log(`Received ${argv.length - 2} arguments. Expected 1\n`);
-  console.log("Usage: node extract.js [hh_sm510.cpp path]");
+if (argv.length < 3 || argv.length > 4) {
+  console.log(`Received ${argv.length - 2} arguments. Expected 1 or 2\n`);
+  console.log(
+    "Usage: node extract.js [hh_sm510.cpp path] [manifest output path]"
+  );
 
   process.exit(1);
 }

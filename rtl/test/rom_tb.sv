@@ -10,7 +10,9 @@ module rom_tb;
   reg reset = 0;
 
   wire [11:0] rom_addr;
+  wire rom_rd_en;
   reg [7:0] rom_data = 0;
+  wire [7:0] melody_addr;
 
   // Comb
   reg [3:0] input_k;
@@ -28,8 +30,13 @@ module rom_tb;
 
       .rom_data(rom_data),
       .rom_addr(rom_addr),
+      .rom_rd_en(rom_rd_en),
+
+      .melody_data(8'h00),
+      .melody_addr(melody_addr),
 
       .input_k(input_k),
+      .input_wake(input_k != 4'h0),
 
       // MAME defaults to these being wired high
       // .input_ba  (1'b1),
@@ -56,7 +63,7 @@ module rom_tb;
   reg [7:0] rom[4096];
 
   always @(posedge clk) begin
-    if (clk_en) begin
+    if (rom_rd_en) begin
       rom_data <= rom[rom_addr];
     end
   end

@@ -97,20 +97,35 @@ module gameandwatch (
   // ROM
 
   wire [11:0] rom_addr;
+  wire        rom_rd_en;
   reg [7:0] rom_data = 0;
+  wire [7:0] melody_addr;
+  reg [7:0] melody_data = 0;
 
   reg [7:0] rom[4096];
+  reg [7:0] melody_rom[256];
 
   always @(posedge clk_sys_99_287) begin
-    if (clk_en) begin
+    if (rom_rd_en) begin
       rom_data <= rom[rom_addr];
+    end
+
+    if (clk_en) begin
+      melody_data <= melody_rom[melody_addr];
     end
   end
 
+  wire [25:0] rom_byte_addr = {addr_8bit[25:1], ~addr_8bit[0]};
+
   always @(posedge clk_sys_99_287) begin
     if (wr_8bit && rom_download) begin
-      // ioctl_dout has flipped bytes, flip back by modifying address
-      rom[{addr_8bit[25:1], ~addr_8bit[0]}] <= data_8bit;
+      // ioctl_dout has flipped bytes, flip back by modifying address. SM511/SM512
+      // packages append the 0x100-byte melody ROM at byte offset 0x1000.
+      if (rom_byte_addr < 26'h001000) begin
+        rom[rom_byte_addr[11:0]] <= data_8bit;
+      end else if (rom_byte_addr >= 26'h001000 && rom_byte_addr < 26'h001100) begin
+        melody_rom[rom_byte_addr[7:0]] <= data_8bit;
+      end
     end
   end
 
@@ -121,6 +136,7 @@ module gameandwatch (
   wire [3:0] output_r;
 
   wire [3:0] input_k;
+  wire input_wake;
 
   wire input_beta;
   wire input_ba;
@@ -155,6 +171,7 @@ module gameandwatch (
 
       // MPU Input
       .input_k(input_k),
+      .input_wake(input_wake),
 
       .input_beta(input_beta),
       .input_ba  (input_ba),
@@ -164,14 +181,14 @@ module gameandwatch (
   ////////////////////////////////////////////////////////////////////////////////////////
   // Device/CPU
 
-  // 1020 (the multiplier from 32.768kHz to vid clock) * 3
-  localparam DIVIDER_RESET_VALUE = 12'hBF4 - 12'h1;
+  // 98.304MHz / 3000 = the SM5xx 32.768kHz base clock.
+  localparam [11:0] DIVIDER_RESET_VALUE = 12'd3000 - 12'd1;
   reg [11:0] clock_divider = DIVIDER_RESET_VALUE;
 
   wire clk_en = clock_divider == 0;
 
   always @(posedge clk_sys_99_287) begin
-    clock_divider <= clock_divider - 1;
+    clock_divider <= clock_divider - 12'h001;
 
     if (clock_divider == 0) begin
       clock_divider <= DIVIDER_RESET_VALUE;
@@ -182,7 +199,8 @@ module gameandwatch (
 
   wire [15:0] current_segment_a;
   wire [15:0] current_segment_b;
-  wire current_segment_bs;
+  wire [15:0] current_segment_c;
+  wire [15:0] current_segment_bs;
 
   wire [3:0] current_w_prime[9];
   wire [3:0] current_w_main[9];
@@ -200,8 +218,13 @@ module gameandwatch (
 
       .rom_data(rom_data),
       .rom_addr(rom_addr),
+      .rom_rd_en(rom_rd_en),
+
+      .melody_data(melody_data),
+      .melody_addr(melody_addr),
 
       .input_k(input_k),
+      .input_wake(input_wake),
 
       .input_ba  (input_ba),
       .input_beta(input_beta),
@@ -212,6 +235,7 @@ module gameandwatch (
 
       .segment_a (current_segment_a),
       .segment_b (current_segment_b),
+      .segment_c (current_segment_c),
       .segment_bs(current_segment_bs),
 
       .w_prime(current_w_prime),
@@ -255,6 +279,7 @@ module gameandwatch (
       // Segments
       .current_segment_a (current_segment_a),
       .current_segment_b (current_segment_b),
+      .current_segment_c (current_segment_c),
       .current_segment_bs(current_segment_bs),
 
       .current_w_prime(current_w_prime),
@@ -288,7 +313,7 @@ module gameandwatch (
   wire sdram_wr = ioctl_wr && image_download;
 
   sdram_burst #(
-      .CLOCK_SPEED_MHZ(99.28704),
+      .CLOCK_SPEED_MHZ(98.304),
       .CAS_LATENCY(2)
   ) sdram (
       .clk  (clk_sys_99_287),
